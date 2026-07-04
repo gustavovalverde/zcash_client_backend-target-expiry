@@ -8,12 +8,242 @@ indicated by the `PLANNED` status in order to make it possible to correctly
 represent the transitive `semver` implications of changes within the enclosing
 workspace.
 
+## [0.24.0] - PLANNED
+
+### Added
+- `zcash_client_backend::data_api::NoteCommitmentTree`
+- `zcash_client_backend::data_api::SentTransactionOutput::note_commitment_tree`
+- `zcash_client_backend::fees::orchard::BundleView::bundle_version`, replacing
+  the `bundle_type` accessor; it returns the `orchard::bundle::BundleVersion`
+  used to compute the Orchard action count.
+- `zcash_client_backend::data_api::wallet::input_selection::TransparentSpendPolicy`
+  (behind the `transparent-inputs` feature flag): expresses a wallet's explicit,
+  privacy-acknowledging intent to spend transparent UTXOs in a transfer. Variants
+  are `ShieldedOnly` (the default; no transparent spends), `AnyAccountTaddr`
+  (the legacy `ANY_TADDR` behavior, spending from arbitrary account transparent
+  receivers and potentially linking them), and `FromAddresses` (spending only
+  from an explicitly named set of transparent addresses).
+- `zcash_client_backend::data_api::wallet::input_selection::NonEmptyBTreeSet`
+  (behind the `transparent-inputs` feature flag): a minimal non-empty
+  `BTreeSet` wrapper used by `TransparentSpendPolicy::FromAddresses` to hold
+  the explicit set of transparent addresses to spend from.
+- `zcash_client_backend::data_api::CoinbaseFilter::NonCoinbaseOnly` (behind
+  `transparent-inputs`): a selection control (not an encoding of any
+  consensus rule) that excludes coinbase UTXOs from input selection, so that
+  general (non-shielding) transfers do not spend them; coinbase funds are
+  shielded separately via `propose_shielding_coinbase`.
+- `zcash_client_backend::data_api::InputSource::select_spendable_transparent_outputs`
+  method (behind `transparent-inputs`), a value-bounded counterpart to
+  `InputSource::get_spendable_transparent_outputs[_for_addresses]`, used by
+  `GreedyInputSelector::propose_transaction` when the `TransparentSpendPolicy`
+  requires gathering the account's transparent UTXOs. Implementations order
+  eligible outputs by descending value and accumulate them, recomputing the
+  cumulative marginal fee cost of the gathered inputs (per the supplied
+  `fee_rule: &StandardFeeRule` argument) at each step, so that the returned
+  set covers the requested post-fee value without needing to materialize
+  every spendable UTXO for the account. This fee estimate always uses
+  `StandardFeeRule::Zip317`, independent of the `ChangeStrategy::FeeRule`
+  actually configured for the proposal; it is a heuristic bound only, and
+  `GreedyInputSelector` re-gathers with a corrected `TargetValue` if the
+  caller's actual change strategy reports `InsufficientFunds`. A `max_inputs`
+  argument additionally bounds the number of outputs the gather may select,
+  independent of the target value, so that a wallet holding a very large
+  number of small UTXOs cannot produce an arbitrarily large transaction; when
+  the cap is reached before the target value, the shortfall is likewise
+  surfaced as `InsufficientFunds`. An `address_allow_list` argument restricts
+  the gather to outputs received at the given transparent addresses (`None`
+  meaning any address belonging to the account); `GreedyInputSelector` uses
+  this to enforce `TransparentSpendPolicy::FromAddresses`. The restriction is
+  applied within the gather itself (not to its results), so that ineligible
+  outputs do not consume the value bound.
+- A new `spend-index` feature flag, for consumers whose chain-data source can
+  resolve the spend of an individual transparent output (e.g. a full node with a
+  spent-outpoint index). It gates:
+  - `zcash_client_backend::data_api::TransactionDataRequest::GetSpendingTx`,
+    a per-outpoint request to detect the spend of a specific transparent output.
+  - `zcash_client_backend::data_api::WalletWrite::notify_output_verified_unspent`,
+    which records that a transparent outpoint was confirmed unspent as of a given
+    height.
+- `zcash_client_backend::data_api::error::RewindError`
+- `zcash_client_backend::data_api::InputSource::get_spendable_transparent_outputs_for_addresses`,
+  a batched equivalent of `get_spendable_transparent_outputs` that returns the spendable
+  transparent outputs for a set of addresses. It has a default implementation that queries each
+  address individually, so existing implementors are unaffected; data stores may override it to
+  satisfy the request with a single query. Shielding now uses this method, avoiding a per-address
+  database round-trip when gathering inputs from wallets with many transparent addresses.
+- `zcash_client_backend::data_api::wallet::input_selection::GreedyInputSelector::with_shielding_block_space_percent`,
+  which configures the maximum fraction of a block's space (as an integer percentage, default 10)
+  that a single transaction's transparent inputs may occupy. When shielding gathers more
+  spendable transparent outputs than fit within this bound, the highest-value outputs are selected
+  first and the remainder are left unspent, to be consolidated by a subsequent shielding
+  transaction. The same bound also applies to the transparent gather performed for general
+  (non-shielding) transfers when the active `TransparentSpendPolicy` requires it; if the cap is
+  reached before the requested value, the proposal fails with `InsufficientFunds` rather than
+  producing an oversized transaction. This bounds the size of any transaction with gathered
+  transparent inputs for wallets that hold very large numbers of transparent UTXOs.
+- `zcash_client_backend::data_api::ll::wallet::PutBlocksError::ShardTreeForBlockRange`,
+  a new variant that wraps a `shardtree` insertion error together with the
+  shielded pool whose note commitment tree was being updated and the range of
+  block heights that were being added to the wallet when the error occurred.
+  This makes it possible to identify which pool and which scanned blocks
+  triggered a note commitment tree conflict during `put_blocks`.
+- `zcash_client_backend::wallet::WalletTransparentOutput`:
+  - `recipient_account`
+  - `recipient_key_scope`
+  - `funding_account`
+- `zcash_client_backend::wallet::Recipient::InternalTransparent` (behind
+  the `transparent-inputs` feature flag): a new variant for recording the
+  send side of a transparent output whose recipient address belongs to a
+  wallet account (i.e., the wallet both funded and received the output).
+- `zcash_client_backend::TransferType::AccountInternal`: indicates an output
+  whose recipient and funder are the same wallet account (e.g. change). This
+  has the semantics previously carried by `TransferType::WalletInternal`.
+- `zcash_client_backend::data_api::wallet::propose_shielding_coinbase` and
+  `zcash_client_backend::data_api::wallet::input_selection::ShieldingSelector::propose_shielding_coinbase`,
+  which propose a transaction that shields one or more coinbase transparent
+  outputs to an arbitrary shielded recipient.
+- `zcash_client_backend::proposal::ProposalError::ShieldingRequiresShieldedRecipient`,
+  returned by `propose_shielding_coinbase` when the supplied `to_address` is
+  a transparent or TEX address.
+- `zcash_client_backend::data_api::wallet::ProposeShieldingCoinbaseErrT` type
+  alias, parallel to `ProposeShieldingErrT` but parameterized on a `FeeRule`
+  instead of a `ChangeStrategy`.
+- `zcash_client_backend::wallet::WalletTx::transparent_outputs`
+- `zcash_client_backend::scanning`:
+  - `full` module, providing full-block scanning.
+  - `Nullifiers::unspent` and `Nullifiers::update_with` are now public, for use
+    when driving block scanning via the `full` module.
+  - `ScanError::TreeSizeOverflow`
+  - `impl std::error::Error for ScanError`
+- `zcash_client_backend::sync`:
+  - `decryptor` module, behind the `sync-decryptor` feature flag, providing a
+    Tokio-based batch decryption engine for full blocks and transactions.
+- `zcash_client_backend::proposal::Step` methods for counting the inputs and
+  outputs of a proposal step by pool, paralleling the existing
+  `input_in_pool`/`output_in_pool`/`change_in_pool` predicates:
+  - `input_count_in_pool`
+  - `output_count_in_pool`
+  - `change_count_in_pool`
+  - `orchard_action_count`, the number of Orchard actions a step requires
+    (the greater of its Orchard spends and its Orchard outputs plus change).
+- A new `spend-index` feature flag, for consumers whose chain-data source can
+  resolve the spend of an individual transparent output (e.g. a full node with a
+  spent-outpoint index). It gates:
+  - `zcash_client_backend::data_api::TransactionDataRequest::GetSpendingTx`,
+    a per-outpoint request to detect the spend of a specific transparent output.
+  - `zcash_client_backend::data_api::WalletWrite::notify_output_verified_unspent`,
+    which records that a transparent outpoint was confirmed unspent as of a given
+    height.
+
+### Changed
+- `zcash_client_backend::data_api::WalletCommitmentTrees::with_ironwood_tree_mut`,
+  an optional accessor that wallet backends can override to provide Ironwood
+  anchors and witnesses to the transaction builder.
+- Migrated to `lightwallet-protocol v0.5.0`, `zcash_protocol 0.10.0-pre.0`,
+  `zcash_address 0.13.0-pre.0`, `zcash_transparent 0.9.0-pre.0`,
+  `zcash_keys 0.15.0-pre.0`, `zcash_primitives 0.29.0-pre.0`,
+  `zcash_proofs 0.29.0-pre.0`.
+- Fee and change calculation now derive the Orchard bundle version — and hence
+  the Orchard action-count policy — from the proposal's target height, instead
+  of unconditionally using the legacy (pre-NU6.3) policy. Proposals targeting
+  heights at or beyond NU6.3 activation now count one action per Orchard spend
+  or output, matching the post-NU6.3 transaction builder.
+- `zcash_client_backend::fees::ChangeStrategy::compute_balance` now takes an
+  additional `ironwood` bundle view and an `orchard_change_to_ironwood` flag
+  (behind the `orchard` feature flag), alongside the existing `orchard` view. A
+  V6 transaction carries a separate Ironwood bundle that is charged its own
+  actions, so the built-in change strategies populate the view — and route the
+  Orchard-pool change output into the Ironwood bundle when the builder will —
+  from the same routing decision the transaction builder uses. Pass an empty
+  view and `false` when nothing targets the Ironwood pool.
+- `zcash_client_backend::data_api::wallet::create_proposed_transactions` now
+  routes Orchard-recipient spends and outputs through the Ironwood transaction
+  builder when Ironwood is active, unless an explicit legacy V5 transaction is
+  requested.
+- `zcash_client_backend::data_api::wallet::create_pczt_from_proposal` continues
+  to use legacy Orchard routing for Orchard-recipient proposals until PCZT has
+  Ironwood role support.
+- Renamed `zcash_client_backend::data_api::TransparentOutputFilter` to `CoinbaseFilter`
+- During scanning, transparent `OP_RETURN` (nulldata) outputs are now recognized as
+  unspendable data outputs and skipped silently, instead of being logged as
+  unsupported script kinds. Other unrecognized transparent script kinds continue to
+  be logged.
+- `zcash_client_backend::data_api`:
+  - Changes to the `InputSource` trait:
+    - The result types of `InputSource::get_unspent_transparent_output` and
+      `InputSource::get_unspent_transparent_outputs` have each changed; these
+      have reverted to returning `WalletTransparentOutput`.
+- `zcash_client_backend::data_api::SentTransaction`: the `account_id` field
+  and accessor have been renamed to `funding_account`, to disambiguate from
+  the recipient-account terminology now used by `WalletTransparentOutput`.
+- `zcash_client_backend::data_api::WalletWrite`:
+  - `rewind_to_height` has been replaced by `rewind_to_chain_state`. Callers
+    that previously passed a `BlockHeight` should now construct a
+    `ChainState` for the rewind target. The new method returns `Result<(),
+    RewindError<Self::AccountId, Self::Error>>`. If the rewind target is
+    below the birthday height of any account in the wallet, the call will
+    fail with `RewindError::RewindBeyondBirthdays`; the caller should re-try
+    with the affected account ids included in the `reset_account_birthdays`
+    argument to acknowledge that those birthdays will be lowered.
+- `zcash_client_backend::proposal`:
+  - `Proposal::single_step` and `Step::from_parts` now take transparent inputs
+    as `Vec<WalletTransparentOutput<()>>` (explicitly with no account ID).
+- `zcash_client_backend::data_api::wallet::propose_transfer` and
+  `zcash_client_backend::data_api::wallet::input_selection::InputSelector::propose_transaction`
+  now take an additional `&TransparentSpendPolicy` argument (behind the
+  `transparent-inputs` feature flag) that controls whether and how the
+  account's transparent UTXOs may be spent. The default policy preserves the
+  previous shielded-only behavior; transparent UTXOs are never spent unless the
+  caller explicitly opts in.
+- `zcash_client_backend::TransferType::WalletInternal` semantics have
+  narrowed: it now specifically indicates a cross-account internal transfer
+  (recipient and funder are distinct wallet accounts). Code that previously
+  used `WalletInternal` for same-account self-transfers should switch to the
+  new `AccountInternal` variant.
+- `zcash_client_backend::wallet::WalletTransparentOutput` has been refactored
+  to convey information equivalent to `WalletOutput`:
+    - It now has an `AccountId` generic parameter,
+    - `from_parts` now takes additional `recipient_account`,
+      `recipient_key_scope`, and `funding_account` parameters.
+- `zcash_client_backend::data_api::wallet::input_selection::ShieldingSelector`
+  now requires implementors to provide `propose_shielding_coinbase` in
+  addition to `propose_shielding`.
+- `zcash_client_backend::wallet::WalletTx::new` now takes a `transparent_outputs`
+  argument.
+- `zcash_client_backend::fees::StandardFeeRule` tracks the new
+  `ironwood_action_count: usize` argument added to
+  `zcash_primitives::transaction::fees::FeeRule::fee_required`. Code that calls
+  `fee_required` directly or implements the trait must thread through the number
+  of Ironwood actions, passing `0` for transactions without an Ironwood bundle.
+- During scanning, transparent `OP_RETURN` (nulldata) outputs are now recognized as
+  unspendable data outputs and skipped silently, instead of being logged as
+  unsupported script kinds. Other unrecognized transparent script kinds continue to
+  be logged.
+- `zcash_client_backend::data_api::wallet::create_pczt_from_proposal` now takes
+  an additional `target_expiry_height: Option<BlockHeight>` argument. When set,
+  it replaces the builder-derived expiry on `PcztParts` before the Creator runs,
+  so the IO Finalizer signs dummy actions against the caller-pinned sighash. A
+  post-Creator Updater that mutates `Global::expiry_height` cannot reach the
+  same result because `IoFinalizer::finalize_io` consumes each dummy's
+  `dummy_sk`, leaving the dummy `spend_auth_sig` over a stale sighash and the
+  Extractor returning `SighashMismatch`. Existing callers should pass `None`
+  to preserve the prior behaviour.
+
+### Removed
+- `zcash_client_backend::data_api::WalletUtxo` (use `WalletTransparentOutput`
+  instead).
+
 ## [0.23.0] - 2026-06-02
 
 ### Changed
 - Migrated to `zcash_protocol 0.9.0`, `zcash_address 0.12.0`,
   `zcash_transparent 0.8.0`, `zip321 0.8.0`, `zcash_keys 0.14.0`,
   `zcash_primitives 0.28.0`, `zcash_proofs 0.28.0`.
+
+### Fixed
+- Updated to crate versions that fix an Orchard soundness vulnerability
+  (GHSA-ww9q-8r59-xv46) and Orchard non-canonical proof size issue
+  (GHSA-2x4w-pxqw-58v9).
 
 ## [0.22.0] - 2026-04-27
 
